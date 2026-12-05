@@ -1,17 +1,15 @@
-"""Minimal CrewAI example that runs without a provider account or network.
+"""Offline CrewAI example using AgentReplay's CrewAI adapter.
 
-Usage (from the repository root)::
+Run from the repository root::
 
     pip install -e ".[crewai]"
     python examples/crewai_offline.py
 
-The fake provider stands in for a real CrewAI ``BaseLLM`` implementation. The
-CrewAI tool is still routed through AgentReplay's existing CrewAI adapter.
 """
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, ClassVar, Optional
 
 import agentreplay
 from crewai import Agent, Crew, Process, Task
@@ -20,7 +18,9 @@ from crewai.tools import tool
 
 
 class FakeProvider(BaseLLM):
-    """Return a fixed answer so the example never makes a network request."""
+    """Return a fixed answer without making a network request."""
+
+    calls: ClassVar[int] = 0
 
     def __init__(self) -> None:
         super().__init__(model="fake/offline")
@@ -32,6 +32,7 @@ class FakeProvider(BaseLLM):
         available_functions: Optional[dict[str, Any]] = None,
         **kwargs: Any,
     ) -> str:
+        type(self).calls += 1
         return "CrewAI completed this task with the offline fake provider."
 
 
@@ -42,7 +43,7 @@ def lookup_status(item: str) -> str:
 
 
 def main() -> str:
-    """Run one CrewAI task and print the recorded tool spans."""
+    """Run one CrewAI task and print its recorded tool spans."""
     agentreplay.init(
         api_key="ar_demo",
         endpoint="http://127.0.0.1:9",
