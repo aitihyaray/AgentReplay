@@ -31,6 +31,22 @@ class Project(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class ProjectMember(Base):
+    """A non-owner with access to a project. The owner stays on
+    `projects.owner_email`, so existing projects need no backfill.
+    """
+
+    __tablename__ = "project_members"
+
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    email: Mapped[str] = mapped_column(String, primary_key=True, index=True)
+    # admin | viewer
+    role: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class Run(Base):
     """One agent run (§3.5). Lazily created from the first span we see for `run_id`."""
 

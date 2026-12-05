@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
@@ -10,7 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import crud
 from ..config import Settings, get_settings
 from ..db import get_db
-from ..deps import ViewerUser, get_viewer_user
+from ..deps import ViewerUser, authorize_project, get_viewer_user
+from ..models import ProjectMember
 
 router = APIRouter(tags=["account"])
 
@@ -20,6 +21,7 @@ class ProjectOut(BaseModel):
     name: str
     api_key_prefix: Optional[str]
     created_at: datetime
+    role: str = "owner"
 
 
 class ProjectListOut(BaseModel):
@@ -35,9 +37,23 @@ class ProjectWithKeyOut(ProjectOut):
     api_key: str
 
 
-def _out(p) -> ProjectOut:
+class MemberRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=254, pattern=r"^[^@\s]+@[^@\s]+$")
+    role: Literal["admin", "viewer"]
+
+
+class MemberOut(BaseModel):
+    email: str
+    role: str
+
+
+class MemberListOut(BaseModel):
+    members: List[MemberOut]
+
+
+def _out(p, role: str = "owner") -> ProjectOut:
     return ProjectOut(
-        id=p.id, name=p.name, api_key_prefix=p.api_key_prefix, created_at=p.created_at
+        id=p.id, name=p.name, api_key_prefix=p.api_key_prefix, created_at=p.created_at, role=role
     )
 
 
@@ -45,8 +61,8 @@ def _out(p) -> ProjectOut:
 async def list_my_projects(
     user: ViewerUser = Depends(get_viewer_user), db: AsyncSession = Depends(get_db)
 ) -> ProjectListOut:
-    projects = await crud.list_projects_for_owner(db, owner_email=user.email)
-    return ProjectListOut(projects=[_out(p) for p in projects])
+    projects = await crud.list_projects_for_user(db, email=user.email)
+    return ProjectListOut(projects=[_out(p, role) for p, role in projects])
 
 
 @router.post(
@@ -75,8 +91,62 @@ async def rotate_my_project_key(
     db: AsyncSession = Depends(get_db),
 ) -> ProjectWithKeyOut:
     """Issue a new key; the old one stops working immediately."""
-    project = await crud.get_project_for_owner(db, project_id=project_id, owner_email=user.email)
-    if project is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Project not found")
+    project, role = await authorize_project(db, project_id=project_id, email=user.email, write=True)
     api_key = await crud.rotate_project_key(db, project)
-    return ProjectWithKeyOut(**_out(project).model_dump(), api_key=api_key)
+    return ProjectWithKeyOut(**_out(project, role).model_dump(), api_key=api_key)
+
+
+def _check_can_manage(actor_role: str, *target_roles: Optional[str]) -> None:
+    if actor_role != "owner" and "admin" in target_roles:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the owner can manage admins")
+
+
+@router.get("/v1/account/projects/{project_id}/members", response_model=MemberListOut)
+async def list_project_members(
+    project_id: str,
+    user: ViewerUser = Depends(get_viewer_user),
+    db: AsyncSession = Depends(get_db),
+) -> MemberListOut:
+    await authorize_project(db, project_id=project_id, email=user.email, write=False)
+    members = await crud.list_members(db, project_id)
+    return MemberListOut(members=[MemberOut(email=m.email, role=m.role) for m in members])
+
+
+@router.put("/v1/account/projects/{project_id}/members", response_model=MemberOut)
+async def set_project_member(
+    project_id: str,
+    body: MemberRequest,
+    user: ViewerUser = Depends(get_viewer_user),
+    db: AsyncSession = Depends(get_db),
+) -> MemberOut:
+    """Add a member, or change an existing member's role."""
+    project, role = await authorize_project(db, project_id=project_id, email=user.email, write=True)
+    email = body.email.strip().lower()
+    if email == project.owner_email:
+        raise HTTPException(status.HTTP_409_CONFLICT, "The owner's role cannot be changed")
+    member = await db.get(ProjectMember, (project_id, email))
+    _check_can_manage(role, body.role, member.role if member else None)
+    if member is None:
+        db.add(ProjectMember(project_id=project_id, email=email, role=body.role))
+    else:
+        member.role = body.role
+    await db.flush()
+    return MemberOut(email=email, role=body.role)
+
+
+@router.delete(
+    "/v1/account/projects/{project_id}/members/{email}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def remove_project_member(
+    project_id: str,
+    email: str,
+    user: ViewerUser = Depends(get_viewer_user),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    _, role = await authorize_project(db, project_id=project_id, email=user.email, write=True)
+    member = await db.get(ProjectMember, (project_id, email.strip().lower()))
+    if member is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Member not found")
+    _check_can_manage(role, member.role)
+    await db.delete(member)

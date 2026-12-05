@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from .security import generate_api_key, generate_project_id, hash_api_key
-from .models import Agent, Incident, LoginEvent, Project, RegressionCase, Run, SpanModel, TestResult
+from .models import Agent, Incident, LoginEvent, Project, ProjectMember, RegressionCase, Run, SpanModel, TestResult
 from .schemas import SpanIn
 
 # Must match `agentreplay/fail.py`'s `FAIL_SPAN_TYPE`/`FAIL_SPAN_NAME` — the
@@ -51,6 +51,39 @@ async def get_project_for_owner(
 async def list_projects_for_owner(session: AsyncSession, *, owner_email: str) -> List[Project]:
     result = await session.scalars(
         select(Project).where(Project.owner_email == owner_email).order_by(Project.created_at)
+    )
+    return list(result)
+
+
+async def get_project_and_role(
+    session: AsyncSession, *, project_id: str, email: str
+) -> Optional[Tuple[Project, str]]:
+    """The single lookup of who may access a project, and as what."""
+    project = await session.get(Project, project_id)
+    if project is None:
+        return None
+    if project.owner_email == email:
+        return project, "owner"
+    member = await session.get(ProjectMember, (project_id, email))
+    return None if member is None else (project, member.role)
+
+
+async def list_projects_for_user(session: AsyncSession, *, email: str) -> List[Tuple[Project, str]]:
+    owned = await list_projects_for_owner(session, owner_email=email)
+    shared = await session.execute(
+        select(Project, ProjectMember.role)
+        .join(ProjectMember, ProjectMember.project_id == Project.id)
+        .where(ProjectMember.email == email)
+        .order_by(Project.created_at)
+    )
+    return [(p, "owner") for p in owned] + [(p, role) for p, role in shared]
+
+
+async def list_members(session: AsyncSession, project_id: str) -> List[ProjectMember]:
+    result = await session.scalars(
+        select(ProjectMember)
+        .where(ProjectMember.project_id == project_id)
+        .order_by(ProjectMember.email)
     )
     return list(result)
 
