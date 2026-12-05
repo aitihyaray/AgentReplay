@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import hmac
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, Tuple
 
-from fastapi import Depends, Header, HTTPException, status
+from fastapi import Depends, Header, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import crud
@@ -58,7 +58,27 @@ async def require_viewer_service(
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid credentials")
 
 
+MANAGER_ROLES = ("owner", "admin")
+_READ_METHODS = ("GET", "HEAD", "OPTIONS")
+
+
+async def authorize_project(
+    db: AsyncSession, *, project_id: str, email: str, write: bool
+) -> Tuple[Project, str]:
+    """The one place that decides what a signed-in user may do with a project.
+
+    Outsiders get the same 404 as a missing project, so ids can't be probed.
+    """
+    found = await crud.get_project_and_role(db, project_id=project_id, email=email)
+    if found is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Project not found")
+    if write and found[1] not in MANAGER_ROLES:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Your role is read-only")
+    return found
+
+
 async def get_current_project(
+    request: Request,
     authorization: Optional[str] = Header(default=None),
     x_viewer_email: Optional[str] = Header(default=None),
     x_project_id: Optional[str] = Header(default=None),
@@ -70,8 +90,8 @@ async def get_current_project(
     Two ways in, both `Authorization: Bearer <token>`:
     - a project API key (SDK, CLI, CI gate): looked up by sha256 digest;
     - the viewer service token plus `X-Viewer-Email`/`X-Project-Id`: the
-      project must be owned by that user. A non-owner gets the same 404 a
-      missing project would, so project ids can't be probed.
+      user must be its owner or a member. Viewers may only make read
+      requests.
     """
     token = _bearer(authorization)
 
@@ -80,11 +100,12 @@ async def get_current_project(
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST, "Missing X-Viewer-Email or X-Project-Id"
             )
-        project = await crud.get_project_for_owner(
-            db, project_id=x_project_id, owner_email=x_viewer_email.strip().lower()
+        project, _ = await authorize_project(
+            db,
+            project_id=x_project_id,
+            email=x_viewer_email.strip().lower(),
+            write=request.method not in _READ_METHODS,
         )
-        if project is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "Project not found")
         return project
 
     project = await crud.get_project_by_api_key(db, token)
