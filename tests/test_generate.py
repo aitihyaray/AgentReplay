@@ -62,8 +62,14 @@ def test_generate_test_writes_fixture_and_test_as_siblings(monkeypatch, tmp_path
 
     assert isinstance(result, GeneratedTest)
     assert result.run_id == "run-123"
-    assert result.fixture_path == tmp_path / "fixture_run_123.py"
-    assert result.test_path == tmp_path / "test_run_123.py"
+
+    expected_slug = (
+        "run_123_"
+        "272812a7ae467f0df0b8fba54cea67408d3aa6fdf051765d096aa3c295ffdb91"
+    )
+
+    assert result.fixture_path == tmp_path / f"fixture_{expected_slug}.py"
+    assert result.test_path == tmp_path / f"test_{expected_slug}.py"
     assert result.fixture_path.is_file()
     assert result.test_path.is_file()
     assert len(result.fixture.tool_spans) == 1
@@ -73,7 +79,7 @@ def test_generate_test_writes_fixture_and_test_as_siblings(monkeypatch, tmp_path
     assert loaded.recorded_input == {"job_posting": "hi"}
 
     test_source = result.test_path.read_text()
-    assert "from fixture_run_123 import RECORDED_INPUT, TOOL_SPANS" in test_source
+    assert f"from fixture_{expected_slug} import RECORDED_INPUT, TOOL_SPANS" in test_source
     assert "ENTRYPOINT = '_testgen_entrypoint_fixture:zero_arg_main'" in test_source
     assert "assert True" in test_source  # no assertion_spec -> chunk 4.2 placeholder
 
@@ -151,8 +157,14 @@ def test_generate_test_from_file_writes_fixture_and_test_as_siblings(tmp_path):
     )
 
     assert result.run_id == "run-from-file"
-    assert result.fixture_path == output_dir / "fixture_run_from_file.py"
-    assert result.test_path == output_dir / "test_run_from_file.py"
+
+    expected_slug = (
+        "run_from_file_"
+        "65bb93cb1edc0730321d041f13dd992161d14e2aeb7a217c734ffb73ccc8788a"
+    )
+
+    assert result.fixture_path == output_dir / f"fixture_{expected_slug}.py"
+    assert result.test_path == output_dir / f"test_{expected_slug}.py"
     assert result.fixture_path.is_file()
     assert result.test_path.is_file()
     assert result.assertion_spec is None
@@ -306,3 +318,41 @@ def test_generated_test_with_assertion_spec_fails_when_spec_is_violated(tmp_path
     assert "1 failed" in proc.stdout
     assert "expected these tools to never be called" in proc.stdout
     assert "lookup" in proc.stdout
+
+
+def test_generate_test_from_file_avoids_filename_collisions(
+    tmp_path, monkeypatch
+):
+    import runpy
+
+    output_dir = tmp_path / "out"
+    results = {}
+
+    for run_id in ["same-id", "same_id"]:
+        trace_file = tmp_path / f"{run_id}.json"
+
+        trace_file.write_text(json.dumps({
+            "id": run_id,
+            "spans": [_root_span({"term": run_id})],
+        }))
+
+        results[run_id] = generate_test_from_file(
+            trace_file,
+            "_testgen_entrypoint_fixture:zero_arg_main",
+            output_dir,
+        )
+
+    first = results["same-id"]
+    second = results["same_id"]
+
+    assert first.fixture_path != second.fixture_path
+    assert first.test_path != second.test_path
+
+    monkeypatch.syspath_prepend(str(output_dir))
+
+    for run_id, result in results.items():
+        loaded = load_fixture_module(result.fixture_path)
+        assert loaded.run_id == run_id
+
+        generated = runpy.run_path(str(result.test_path))
+        assert generated["RECORDED_INPUT"] == {"term": run_id}

@@ -1,6 +1,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Union
@@ -26,7 +27,9 @@ def _write_generated_test(
     run_id: str, data: dict, entrypoint: str, output_dir: Union[str, Path]
 ) -> GeneratedTest:
     output_dir = Path(output_dir)
-    slug = slugify_run_id(run_id)
+    # Hash the original run ID to distinguish IDs with identical slugs.
+    digest = hashlib.sha256(run_id.encode("utf-8")).hexdigest()
+    slug = f"{slugify_run_id(run_id)[:120]}_{digest}"
 
     fixture = build_fixture_data(run_id, data.get("spans", []))
     fixture_path = write_fixture_module(fixture, output_dir / f"fixture_{slug}.py")
