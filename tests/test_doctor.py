@@ -78,3 +78,111 @@ def test_check_entrypoint_validates_importability_and_arity(tmp_path, monkeypatc
     (tmp_path / "explodes.py").write_text("raise RuntimeError('boom at import')\n")
     exploded = check_entrypoint("explodes:run")
     assert not exploded.ok and "boom at import" in exploded.detail
+
+
+def test_doctor_auth_network_failure():
+    def handler(request):
+        if request.url.path == "/healthz":
+            return httpx.Response(200)
+
+        if request.url.path == "/v1/runs":
+            raise httpx.ReadTimeout("authentication timed out")
+
+        raise AssertionError("Unexpected request")
+
+    with _client(handler) as client:
+        checks = run_doctor(
+            endpoint="http://x",
+            api_key="ar_testkey_12345",
+            client=client,
+        )
+
+    assert [c.ok for c in checks] == [True, True, False]
+    assert checks[-1].name == "API key accepted"
+    assert "authentication timed out" in checks[-1].detail
+
+
+def test_doctor_span_network_failure():
+    def handler(request):
+        if request.url.path == "/healthz":
+            return httpx.Response(200)
+
+        if request.url.path == "/v1/runs":
+            return httpx.Response(200)
+
+        if request.url.path == "/v1/spans":
+            raise httpx.ReadTimeout("span upload timed out")
+
+        raise AssertionError("Unexpected request")
+
+    with _client(handler) as client:
+        checks = run_doctor(
+            endpoint="http://x",
+            api_key="ar_testkey_12345",
+            client=client,
+        )
+
+    assert [c.ok for c in checks] == [True, True, True, False]
+    assert checks[-1].name == "Test span ingested"
+    assert "span upload timed out" in checks[-1].detail
+
+
+def test_cli_doctor_network_failure(monkeypatch, capsys):
+    def handler(request):
+        if request.url.path == "/healthz":
+            return httpx.Response(200)
+
+        if request.url.path == "/v1/runs":
+            raise httpx.ReadTimeout("authentication timed out")
+
+        raise AssertionError("Unexpected request")
+
+    original_run_doctor = run_doctor
+
+    def mocked_run_doctor(**kwargs):
+        with _client(handler) as client:
+            return original_run_doctor(client=client, **kwargs)
+
+    monkeypatch.setattr(
+        "agentreplay.cli.run_doctor",
+        mocked_run_doctor,
+    )
+
+    monkeypatch.setenv("AGENTREPLAY_API_KEY", "ar_testkey_12345")
+    monkeypatch.setenv("AGENTREPLAY_ENDPOINT", "http://x")
+
+    assert main(["doctor"]) == 1
+    output = capsys.readouterr().out
+    assert "FAIL  API key accepted" in output
+    assert "authentication timed out" in output
+
+
+def test_cli_doctor_span_network_failure(monkeypatch, capsys):
+    def handler(request):
+        if request.url.path == "/healthz":
+            return httpx.Response(200)
+
+        if request.url.path == "/v1/runs":
+            return httpx.Response(200)
+
+        if request.url.path == "/v1/spans":
+            raise httpx.ReadTimeout("span upload timed out")
+
+        raise AssertionError("Unexpected request")
+
+    def mocked_run_doctor(**kwargs):
+        with _client(handler) as client:
+            return run_doctor(client=client, **kwargs)
+
+    monkeypatch.setattr(
+        "agentreplay.cli.run_doctor",
+        mocked_run_doctor,
+    )
+
+    monkeypatch.setenv("AGENTREPLAY_API_KEY", "ar_testkey_12345")
+    monkeypatch.setenv("AGENTREPLAY_ENDPOINT", "http://x")
+
+    assert main(["doctor"]) == 1
+    output = capsys.readouterr().out
+    assert "FAIL  Test span ingested" in output
+    assert "span upload timed out" in output
