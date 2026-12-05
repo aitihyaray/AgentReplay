@@ -4,7 +4,6 @@ Run from the repository root::
 
     pip install -e ".[crewai]"
     python examples/crewai_offline.py
-
 """
 
 from __future__ import annotations
