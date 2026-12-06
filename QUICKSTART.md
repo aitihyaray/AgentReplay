@@ -72,6 +72,18 @@ Call `agentreplay.init()` before the first LLM client call. Code that did
 `from litellm import completion` before `init()` keeps the unpatched function.
 Don't both auto-wrap and hand-decorate the same LangChain/CrewAI tool (you'd get two spans).
 
+### Offline CrewAI example
+
+[`examples/crewai_offline.py`](examples/crewai_offline.py) uses a deterministic
+`BaseLLM` fake provider and needs no API key or network:
+
+```bash
+pip install -e ".[crewai]"
+python examples/crewai_offline.py
+```
+
+`agentreplay.init()` records the tool call through the CrewAI adapter.
+
 ### LangGraph
 
 ```python
