@@ -5,9 +5,9 @@ import { notFound } from "next/navigation";
 
 import { AutoRefresh } from "@/components/auto-refresh";
 import { HourlyChart } from "@/components/hourly-chart";
+import { PaginatedRunsTable } from "@/components/paginated-runs-table";
 import { Quickstart } from "@/components/quickstart";
 import { RememberProject } from "@/components/remember-project";
-import { RunsTable } from "@/components/runs-table";
 import { TimezoneSync } from "@/components/timezone-sync";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -26,7 +26,7 @@ import {
   resolveDay,
   totals,
 } from "@/lib/activity";
-import { getActivityHours, getRuns } from "@/lib/api";
+import { getActivityHours, getRunsPage } from "@/lib/api";
 import { getViewerContext } from "@/lib/viewer";
 
 function Stat({ label, value, tone }: { label: string; value: number | string; tone?: "bad" }) {
@@ -71,9 +71,9 @@ export default async function AgentDashboardPage({
   }
   const weekStart = weekDays[0].startMs;
 
-  const [hours, runs] = await Promise.all([
+  const [hours, runsPage] = await Promise.all([
     getActivityHours(scope, weekStart, day.endMs, offsetAt(weekStart, zone)),
-    getRuns(scope, 50),
+    getRunsPage(scope, { limit: 50, includeTotal: true }),
   ]);
 
   const dayHours = hoursInDay(day);
@@ -84,7 +84,7 @@ export default async function AgentDashboardPage({
     start: w.startMs,
     ...totals(buildHourGrid(hours.buckets, w.startMs, hoursInDay(w))),
   }));
-  const hasAnyData = hours.buckets.length > 0 || runs.length > 0;
+  const hasAnyData = hours.buckets.length > 0 || runsPage.items.length > 0;
   const hrefFor = (startMs: number) => `/dashboard/${projectId}/hour?start=${startMs}`;
   const zoneLabel = tz ? `${tz}, ${offsetLabel(offsetAt(nowMs, zone))}` : offsetLabel(offset);
 
@@ -196,7 +196,7 @@ export default async function AgentDashboardPage({
           <div>
             <div className="mb-2 flex items-center justify-between gap-2">
               <h2 className="text-sm font-medium">Recent runs</h2>
-              {runs.length >= 2 && (
+              {(runsPage.total_count ?? runsPage.items.length) >= 2 && (
                 <Link
                   href="/runs/compare"
                   className="inline-flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
@@ -206,11 +206,12 @@ export default async function AgentDashboardPage({
                 </Link>
               )}
             </div>
-            {runs.length === 0 ? (
-              <p className="text-xs text-muted-foreground">No run records yet.</p>
-            ) : (
-              <RunsTable runs={runs} />
-            )}
+            <PaginatedRunsTable
+              projectId={projectId}
+              initialItems={runsPage.items}
+              initialNextCursor={runsPage.next_cursor}
+              totalCount={runsPage.total_count}
+            />
             <p className="mt-2 text-xs text-muted-foreground">
               A long-lived agent keeps one run for its whole process. Start it with{" "}
               <code className="font-mono">agentreplay.init(run_window=&quot;hour&quot;)</code> to get a fresh run every hour.
